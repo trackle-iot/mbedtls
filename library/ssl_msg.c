@@ -419,7 +419,13 @@ static int ssl_cid_parse_inner_plaintext( unsigned char const *content,
 #endif /* MBEDTLS_SSL_DTLS_CONNECTION_ID */
 
 /* `add_data` must have size 13 Bytes if the CID extension is disabled,
- * and 13 + 1 + CID-length Bytes if the CID extension is enabled. */
+ * and 23 + CID-length Bytes if the CID extension is enabled.
+ *
+ * PATCHED FOR RFC 9146 (final): the original mbedTLS 2.22.0 code implemented
+ * draft-ietf-tls-dtls-connection-id-05, whose AAD layout differs from the
+ * final RFC. This has been ported from mbedTLS upstream PR #6264
+ * (https://github.com/Mbed-TLS/mbedtls/pull/6264) to interoperate with
+ * RFC 9146 peers. See also MBEDTLS_TLS_EXT_CID in ssl.h. */
 static void ssl_extract_add_data_from_record( unsigned char* add_data,
                                               size_t *add_data_len,
                                               mbedtls_record *rec )
@@ -430,32 +436,43 @@ static void ssl_extract_add_data_from_record( unsigned char* add_data,
      *                      TLSCompressed.version + TLSCompressed.length;
      *
      * For the CID extension, this is extended as follows
-     * (quoting draft-ietf-tls-dtls-connection-id-05,
-     *  https://tools.ietf.org/html/draft-ietf-tls-dtls-connection-id-05):
+     * (quoting RFC 9146, https://www.rfc-editor.org/rfc/rfc9146, Section 5.3):
      *
-     *       additional_data = seq_num + DTLSPlaintext.type +
-     *                         DTLSPlaintext.version +
-     *                         cid +
-     *                         cid_length +
-     *                         length_of_DTLSInnerPlaintext;
+     *    additional_data = seq_num_placeholder +
+     *                      tls12_cid +
+     *                      cid_length +
+     *                      tls12_cid +
+     *                      DTLSCiphertext.version +
+     *                      epoch +
+     *                      sequence_number +
+     *                      cid +
+     *                      length_of_DTLSInnerPlaintext;
+     *
+     * where seq_num_placeholder is 8 bytes of 0xff, tls12_cid is the
+     * one-byte content type value 25 (MBEDTLS_SSL_MSG_CID), and
+     * epoch + sequence_number together are rec->ctr (8 bytes).
      */
-
-    memcpy( add_data, rec->ctr, sizeof( rec->ctr ) );
-    add_data[8] = rec->type;
-    memcpy( add_data + 9, rec->ver, sizeof( rec->ver ) );
 
 #if defined(MBEDTLS_SSL_DTLS_CONNECTION_ID)
     if( rec->cid_len != 0 )
     {
-        memcpy( add_data + 11, rec->cid, rec->cid_len );
-        add_data[11 + rec->cid_len + 0] = rec->cid_len;
-        add_data[11 + rec->cid_len + 1] = ( rec->data_len >> 8 ) & 0xFF;
-        add_data[11 + rec->cid_len + 2] = ( rec->data_len >> 0 ) & 0xFF;
-        *add_data_len = 13 + 1 + rec->cid_len;
+        memset( add_data, 0xFF, 8 );
+        add_data[8] = MBEDTLS_SSL_MSG_CID;
+        add_data[9] = rec->cid_len;
+        add_data[10] = MBEDTLS_SSL_MSG_CID;
+        memcpy( add_data + 11, rec->ver, sizeof( rec->ver ) );
+        memcpy( add_data + 13, rec->ctr, sizeof( rec->ctr ) );
+        memcpy( add_data + 21, rec->cid, rec->cid_len );
+        add_data[21 + rec->cid_len + 0] = ( rec->data_len >> 8 ) & 0xFF;
+        add_data[21 + rec->cid_len + 1] = ( rec->data_len >> 0 ) & 0xFF;
+        *add_data_len = 23 + rec->cid_len;
     }
     else
 #endif /* MBEDTLS_SSL_DTLS_CONNECTION_ID */
     {
+        memcpy( add_data, rec->ctr, sizeof( rec->ctr ) );
+        add_data[8] = rec->type;
+        memcpy( add_data + 9, rec->ver, sizeof( rec->ver ) );
         add_data[11 + 0] = ( rec->data_len >> 8 ) & 0xFF;
         add_data[11 + 1] = ( rec->data_len >> 0 ) & 0xFF;
         *add_data_len = 13;
@@ -518,7 +535,7 @@ int mbedtls_ssl_encrypt_buf( mbedtls_ssl_context *ssl,
     mbedtls_cipher_mode_t mode;
     int auth_done = 0;
     unsigned char * data;
-    unsigned char add_data[13 + 1 + MBEDTLS_SSL_CID_OUT_LEN_MAX ];
+    unsigned char add_data[23 + MBEDTLS_SSL_CID_OUT_LEN_MAX ]; /* RFC 9146 AAD layout */
     size_t add_data_len;
     size_t post_avail;
 
@@ -950,7 +967,7 @@ int mbedtls_ssl_decrypt_buf( mbedtls_ssl_context const *ssl,
     size_t padlen = 0, correct = 1;
 #endif
     unsigned char* data;
-    unsigned char add_data[13 + 1 + MBEDTLS_SSL_CID_IN_LEN_MAX ];
+    unsigned char add_data[23 + MBEDTLS_SSL_CID_IN_LEN_MAX ]; /* RFC 9146 AAD layout */
     size_t add_data_len;
 
 #if !defined(MBEDTLS_DEBUG_C)

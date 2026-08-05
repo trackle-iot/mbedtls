@@ -404,9 +404,12 @@
 #define MBEDTLS_TLS_EXT_SESSION_TICKET              35
 
 /* The value of the CID extension is still TBD as of
- * draft-ietf-tls-dtls-connection-id-05
- * (https://tools.ietf.org/html/draft-ietf-tls-dtls-connection-id-05) */
-#define MBEDTLS_TLS_EXT_CID                        254 /* TBD */
+ * RFC 9146 (final): https://www.rfc-editor.org/rfc/rfc9146
+ * Patched from the original draft-ietf-tls-dtls-connection-id-05 value (254)
+ * to the IANA-assigned final extension number, per mbedTLS upstream PR #6264
+ * (https://github.com/Mbed-TLS/mbedtls/pull/6264). See also ssl_msg.c for the
+ * matching AAD construction change. */
+#define MBEDTLS_TLS_EXT_CID                        54
 
 #define MBEDTLS_TLS_EXT_ECJPAKE_KKPP               256 /* experimental */
 
